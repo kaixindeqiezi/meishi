@@ -72,6 +72,16 @@ test('receipt API smoke flow', async () => {
     const trends = await fetch(`${base}/api/price-trends`, { headers: { 'x-device-id': 'api-test-device' } });
     assert.equal(trends.status, 200);
     assert.equal((await trends.json()).trends[0].advice, '样本不足');
+    const listing = await (await fetch(`${base}/api/receipts?limit=1`, {headers})).json();
+    assert.equal(listing.total, 1);
+    assert.equal(listing.receipts.length, 1);
+    const history = await (await fetch(`${base}/api/price-trends`, {headers})).json();
+    assert.equal(history.trends[0].purchaseCount, 1);
+    assert.equal(history.trends[0].history[0].priceCents, 1250);
+    const finish = await (await fetch(`${base}/api/pantry/lots/${lotsPayload.lots[0].id}/consume`, {method:'POST',headers,body:'{}'})).json();
+    assert.equal(finish.status, 'consumed');
+    assert.equal(finish.remainingQuantity, 0);
+    assert.equal((await (await fetch(`${base}/api/receipts`,{headers})).json()).total, 1);
   } finally {
     child.kill();
     await new Promise(resolve => setTimeout(resolve, 100));

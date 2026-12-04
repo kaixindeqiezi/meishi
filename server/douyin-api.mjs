@@ -158,7 +158,7 @@ function confirmReceipt(input, deviceId) {
 }
 
 async function scanReceipt(req, res) {
-  const deviceId = deviceIdFromRequest(req);
+  const deviceId = deviceIdFromRequest(req, db);
   const { fields, file } = await readMultipart(req);
   if (!file?.buffer?.length) return sendJson(res, 400, { ok: false, error: 'image_required', message: '请上传小票图片' });
   let providerResult = null; let providerName = ''; let ocrError = '';
@@ -187,7 +187,7 @@ async function scanReceipt(req, res) {
 }
 
 async function scanLabel(req, res) {
-  const deviceId = deviceIdFromRequest(req);
+  const deviceId = deviceIdFromRequest(req, db);
   const { file } = await readMultipart(req);
   if (!file?.buffer?.length) return sendJson(res, 400, { ok: false, error: 'image_required', message: '请上传配料表图片' });
   let ocr = null; let providerName = '';
@@ -236,15 +236,16 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/labels/scan') return scanLabel(req, res);
   if (req.method === 'POST' && url.pathname === '/api/labels/scan-text') return scanLabelText(req, res);
   if (req.method === 'POST' && url.pathname === '/api/receipts/confirm') {
-    const deviceId = deviceIdFromRequest(req); const result = confirmReceipt(JSON.parse(await readBody(req)), deviceId); return sendJson(res, 201, { ok: true, receipt: result });
+    const deviceId = deviceIdFromRequest(req, db); const result = confirmReceipt(JSON.parse(await readBody(req)), deviceId); return sendJson(res, 201, { ok: true, receipt: result });
   }
   if (req.method === 'GET' && url.pathname === '/api/receipts') {
-    const deviceId = deviceIdFromRequest(req); const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 20)));
+    const deviceId = deviceIdFromRequest(req, db); const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 20)));
     const rows = db.prepare(`SELECT id FROM receipts WHERE device_id = ? ORDER BY purchased_at DESC, scanned_at DESC LIMIT ?`).all(deviceId, limit).map(row => receiptView(row.id, deviceId));
-    return sendJson(res, 200, { ok: true, receipts: rows });
+    const total = db.prepare('SELECT COUNT(*) AS total FROM receipts WHERE device_id = ?').get(deviceId).total;
+    return sendJson(res, 200, { ok: true, receipts: rows, total });
   }
   if (req.method === 'POST' && url.pathname === '/api/labels/confirm') {
-    const result = confirmLabel(JSON.parse(await readBody(req)), deviceIdFromRequest(req));
+    const result = confirmLabel(JSON.parse(await readBody(req)), deviceIdFromRequest(req, db));
     return sendJson(res, 201, { ok: true, label: result });
   }
   const dedaoJobMatch = url.pathname.match(/^\/api\/douyin\/parse\/status\/([^/]+)$/);
@@ -253,13 +254,13 @@ async function handle(req, res) {
     return job ? sendJson(res, 200, { ok: true, ...job }) : sendJson(res, 404, { ok: false, error: 'job_not_found', message: '解析任务不存在或已过期' });
   }
   if (req.method === 'GET' && url.pathname === '/api/labels') {
-    const deviceId = deviceIdFromRequest(req); const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') || 20)));
+    const deviceId = deviceIdFromRequest(req, db); const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') || 20)));
     const labels = db.prepare(`SELECT id FROM label_scans WHERE device_id = ? ORDER BY scanned_at DESC LIMIT ?`).all(deviceId, limit).map(row => labelView(row.id, deviceId));
     return sendJson(res, 200, { ok: true, labels });
   }
   const labelMatch = url.pathname.match(/^\/api\/labels\/([^/]+)$/);
   if (req.method === 'GET' && labelMatch) {
-    const label = labelView(labelMatch[1], deviceIdFromRequest(req));
+    const label = labelView(labelMatch[1], deviceIdFromRequest(req, db));
     return label ? sendJson(res, 200, { ok: true, label }) : sendJson(res, 404, { ok: false, error: 'label_not_found' });
   }
   const standardMatch = url.pathname.match(/^\/api\/standards\/(.+)$/);
@@ -268,11 +269,11 @@ async function handle(req, res) {
     return sendJson(res, 200, { ok: true, standard: enrichStandards([code])[0] });
   }
   if (req.method === 'GET' && url.pathname === '/api/pantry/lots') {
-    return sendJson(res, 200, { ok: true, lots: listLots(db, deviceIdFromRequest(req)) });
+    return sendJson(res, 200, { ok: true, lots: listLots(db, deviceIdFromRequest(req, db)) });
   }
   const consumeMatch = url.pathname.match(/^\/api\/pantry\/lots\/([^/]+)\/consume$/);
   if (req.method === 'POST' && consumeMatch) {
-    const deviceId = deviceIdFromRequest(req); let input = {};
+    const deviceId = deviceIdFromRequest(req, db); let input = {};
     try { input = JSON.parse(await readBody(req)); } catch { input = {}; }
     const lot = db.prepare(`SELECT id, quantity, remaining_quantity AS remainingQuantity, unit, status FROM pantry_lots WHERE id = ? AND device_id = ?`).get(consumeMatch[1], deviceId);
     if (!lot) return sendJson(res, 404, { ok: false, error: 'lot_not_found', message: '库存批次不存在' });
@@ -288,7 +289,7 @@ async function handle(req, res) {
     return sendJson(res, 200, { ok: true, consumedQuantity: requested, remainingQuantity: nextRemaining, status });
   }
   if (req.method === 'GET' && url.pathname === '/api/price-trends') {
-    const deviceId = deviceIdFromRequest(req); const trends = buildPriceTrends(db, deviceId, url.searchParams.get('ingredient') || '', url.searchParams.get('days') || 90);
+    const deviceId = deviceIdFromRequest(req, db); const trends = buildPriceTrends(db, deviceId, url.searchParams.get('ingredient') || '', url.searchParams.get('days') || 90);
     return sendJson(res, 200, { ok: true, days: Number(url.searchParams.get('days') || 90), trends });
   }
   if (req.method === 'POST' && url.pathname === '/api/douyin/parse') {

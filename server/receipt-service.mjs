@@ -21,7 +21,7 @@ export function moneyToCents(value) {
 export function normalizeUnit(value) { return UNIT_ALIASES.get(String(value || '').trim().toLowerCase()) || String(value || '').trim().toLowerCase() || null; }
 function normalizedUnitInfo(unit) { return UNIT_FACTORS.get(unit) || { baseUnit: unit || null, factor: 1 }; }
 export function normalizeName(value, db) {
-  const raw = String(value || '').trim();
+  const raw = String(value || '').trim().replace(/^[*＊]+/, '').trim();
   if (!raw) return '';
   const row = db.prepare('SELECT canonical_name FROM ingredient_aliases WHERE alias = ?').get(raw);
   return row?.canonical_name || raw.replace(/[（(].*?[）)]/g, '').trim();
@@ -150,12 +150,12 @@ function percentile(values, p) {
 
 export function buildPriceTrends(db, deviceId, ingredient = '', days = 90) {
   const since = new Date(Date.now() - Math.max(1, Number(days) || 90) * DAY_MS).toISOString().slice(0, 10);
-  const rows = db.prepare(`SELECT ri.canonical_name, ri.unit_price_cents, ri.unit, r.purchased_at, r.store_name
+  const rows = db.prepare(`SELECT ri.canonical_name, ri.unit_price_cents, ri.unit, r.purchased_at, r.scanned_at, r.store_name, r.id AS receipt_id
     FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
     WHERE r.device_id = ? AND r.status = 'confirmed' AND r.purchased_at >= ? AND ri.unit_price_cents IS NOT NULL
-    ${ingredient ? 'AND ri.canonical_name = ?' : ''} ORDER BY r.purchased_at ASC`).all(...(ingredient ? [deviceId, since, ingredient] : [deviceId, since]));
+    ${ingredient ? 'AND ri.canonical_name = ?' : ''} ORDER BY r.purchased_at ASC, r.scanned_at ASC, r.id ASC`).all(...(ingredient ? [deviceId, since, ingredient] : [deviceId, since]));
   const grouped = new Map();
-  rows.forEach(row => { const unitInfo = normalizedUnitInfo(normalizeUnit(row.unit)); const comparable = { ...row, unit: unitInfo.baseUnit || row.unit, unit_price_cents: row.unit_price_cents === null ? null : Math.round(row.unit_price_cents / unitInfo.factor) }; const key = `${row.canonical_name}|${comparable.unit || ''}`; if (!grouped.has(key)) grouped.set(key, []); grouped.get(key).push(comparable); });
+  rows.forEach(row => { if (!row.unit || !(row.unit_price_cents > 0)) return; const unitInfo = normalizedUnitInfo(normalizeUnit(row.unit)); const name = normalizeName(row.canonical_name, db); const comparable = { ...row, canonical_name:name, unit: unitInfo.baseUnit || row.unit, unit_price_cents: Math.round(row.unit_price_cents / unitInfo.factor) }; const key = `${name}|${comparable.unit || ''}`; if (!grouped.has(key)) grouped.set(key, []); grouped.get(key).push(comparable); });
   return [...grouped].map(([nameWithUnit, observations]) => {
     const name = observations[0].canonical_name;
     const prices = observations.map(row => row.unit_price_cents);
@@ -165,13 +165,14 @@ export function buildPriceTrends(db, deviceId, ingredient = '', days = 90) {
     const deltaPct = baseline ? Math.round(((latest.unit_price_cents - baseline) / baseline) * 1000) / 10 : 0;
     const p25 = percentile(prices, .25), p75 = percentile(prices, .75);
     let advice = '样本不足';
-    if (prices.length >= 3) advice = latest.unit_price_cents <= p25 ? '适合入手' : latest.unit_price_cents >= p75 ? '近期偏贵' : '价格正常';
-    return { ingredient: name, unit: latest.unit || '', sampleCount: prices.length, latestPriceCents: latest.unit_price_cents, averagePriceCents: average, minPriceCents: Math.min(...prices), p25PriceCents: p25, p75PriceCents: p75, deltaPct, advice, latestDate: latest.purchased_at, latestStore: latest.store_name };
+    const purchaseCount = new Set(observations.map(row => row.receipt_id)).size;
+    if (purchaseCount >= 3) advice = Math.min(...prices) === Math.max(...prices) ? '价格正常' : latest.unit_price_cents <= p25 ? '适合入手' : latest.unit_price_cents >= p75 ? '近期偏贵' : '价格正常';
+    return { ingredient: name, unit: latest.unit || '', sampleCount: prices.length, purchaseCount, history: observations.map(row=>({date:row.purchased_at,priceCents:row.unit_price_cents,store:row.store_name})), latestPriceCents: latest.unit_price_cents, averagePriceCents: average, minPriceCents: Math.min(...prices), p25PriceCents: p25, p75PriceCents: p75, deltaPct, advice, latestDate: latest.purchased_at, latestStore: latest.store_name };
   });
 }
 
 export function listLots(db, deviceId) {
   return db.prepare(`SELECT id, canonical_name AS ingredient, display_name AS displayName, quantity, remaining_quantity AS remainingQuantity, unit, purchased_at AS purchasedAt, source_receipt_id AS sourceReceiptId, status,
-    CASE WHEN purchased_at IS NULL THEN NULL ELSE MAX(0, CAST(julianday('now', 'localtime') - julianday(purchased_at) AS INTEGER)) END AS storedDays
+    CASE WHEN purchased_at IS NULL THEN NULL ELSE MAX(0, CAST(julianday(date('now', '+8 hours')) - julianday(purchased_at) AS INTEGER)) END AS storedDays
     FROM pantry_lots WHERE device_id = ? ORDER BY status = 'in_stock' DESC, purchased_at ASC`).all(deviceId);
 }

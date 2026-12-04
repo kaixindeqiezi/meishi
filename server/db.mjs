@@ -58,6 +58,7 @@ export function createDatabase(filename = process.env.FOODFLOW_DB_PATH || './dat
       alias TEXT PRIMARY KEY,
       canonical_name TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS device_aliases (device_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_receipts_device_date ON receipts(device_id, purchased_at);
     CREATE INDEX IF NOT EXISTS idx_items_canonical ON receipt_items(canonical_name);
     CREATE INDEX IF NOT EXISTS idx_lots_device_status ON pantry_lots(device_id, status);
@@ -83,12 +84,13 @@ export function withTransaction(db, callback) {
   catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 
-export function deviceIdFromRequest(req) {
+export function deviceIdFromRequest(req, db) {
   const value = String(req.headers['x-device-id'] || '').trim();
   if (!value || value.length > 120 || !/^[a-zA-Z0-9._:-]+$/.test(value)) {
     const error = new Error('x-device-id is required');
     error.statusCode = 400;
     throw error;
   }
-  return value;
+  const sharedPurchases = /^\/api\/(receipts|pantry|price-trends)(?:[/?]|$)/.test(req.url || '');
+  return sharedPurchases ? db?.prepare('SELECT owner_id FROM device_aliases WHERE device_id = ?').get(value)?.owner_id || value : value;
 }
